@@ -12,7 +12,7 @@ public:
     explicit KeyboardPreview(QWidget *parent = nullptr);
 
     void setZoneColor(int zoneIndex, const QColor &color);
-    void setMode(const QString &mode); // "static", "breath", "wave", "hue", "off"
+    void setMode(const QString &mode); // "static", "breath", "wave", "hue", "swipe", "off"
 
 protected:
     void paintEvent(QPaintEvent *event) override;

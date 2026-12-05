@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -9,6 +10,7 @@
 #include <sstream>
 #include <regex>
 #include <string>
+#include <thread>
 
 #include "legionaura.h"
 #include <iostream>
@@ -33,6 +35,7 @@ std::string effectToString(LAEffect e)
         case LAEffect::Breath: return "breath";
         case LAEffect::Wave:   return "wave";
         case LAEffect::Hue:    return "hue";
+        case LAEffect::Swipe:  return "swipe";
         case LAEffect::None:   return "none";
         default:               return "static";
     }
@@ -45,6 +48,7 @@ std::optional<LAEffect> effectFromString(const std::string& s)
     if (v == "breath") return LAEffect::Breath;
     if (v == "wave")   return LAEffect::Wave;
     if (v == "hue")    return LAEffect::Hue;
+    if (v == "swipe")  return LAEffect::Swipe;
     if (v == "none")   return LAEffect::None;
     if (v == "off")    return LAEffect::Static; // off is represented by static + black zones
     return std::nullopt;
@@ -334,7 +338,7 @@ std::optional<LAParams> LegionAura::loadUserConfig(std::string path)
         return p;
     }
 
-    if (p.effect == LAEffect::Static || p.effect == LAEffect::Breath) {
+    if (p.effect == LAEffect::Static || p.effect == LAEffect::Breath || p.effect == LAEffect::Swipe) {
         zonesHex = normalizeHexColors(std::move(zonesHex));
         if (zonesHex.size() != 4) return std::nullopt;
         for (int i = 0; i < 4; ++i) {
@@ -562,7 +566,7 @@ std::vector<uint8_t> LegionAura::buildPayload(const LAParams& p) {
 
     bool needsColors = (eff == LAEffect::Static || eff == LAEffect::Breath);
     if (needsColors) {
-        const bool softDim = (bright == 1);
+        const bool softDim = p.dimLowBrightness && bright == 1;
         const float scale = softDim ? 0.6f : 1.0f;
         for (auto& z : p.zones) {
             const uint8_t r = softDim ? clampByte((int)(z.r * scale)) : z.r;
@@ -669,4 +673,84 @@ std::optional<LAColor> LegionAura::parseHexRGB(const std::string& s) {
 
     if (!r||!g||!b) return std::nullopt;
     return LAColor{*r,*g,*b};
+}
+
+namespace {
+void rotateSwipeZones(std::array<LAColor,4>& zones, LAWaveDir dir)
+{
+    if (dir == LAWaveDir::RTL) {
+        const LAColor first = zones[0];
+        zones[0] = zones[1];
+        zones[1] = zones[2];
+        zones[2] = zones[3];
+        zones[3] = first;
+        return;
+    }
+    const LAColor last = zones[3];
+    zones[3] = zones[2];
+    zones[2] = zones[1];
+    zones[1] = zones[0];
+    zones[0] = last;
+}
+
+uint8_t swipeChannel(float value)
+{
+    if (value <= 0.f) return 0;
+    if (value >= 255.f) return 255;
+    return (uint8_t)value;
+}
+}
+
+bool LegionAura::runSwipe(const LAParams& params, const std::atomic<bool>& stop)
+{
+    if (!dev_) return false;
+
+    const uint8_t speed = std::max<uint8_t>(1, std::min<uint8_t>(4, params.speed));
+    const uint8_t brightness = std::max<uint8_t>(1, std::min<uint8_t>(2, params.brightness));
+    const int steps = std::max(1, 150 / (int)speed);
+    const LAWaveDir dir = params.waveDir == LAWaveDir::RTL ? LAWaveDir::RTL : LAWaveDir::LTR;
+
+    std::array<LAColor,4> current{};
+    std::array<LAColor,4> pattern = params.zones;
+
+    auto send = [&](const std::array<LAColor,4>& zones) {
+        LAParams frame{LAEffect::Static, 1, brightness, zones, LAWaveDir::None, false};
+        return apply(frame);
+    };
+
+    while (!stop.load()) {
+        rotateSwipeZones(pattern, dir);
+
+        float values[12];
+        float delta[12];
+        for (int zone = 0; zone < 4; ++zone) {
+            const float from[3] = { (float)current[zone].r, (float)current[zone].g, (float)current[zone].b };
+            const float to[3] = { (float)pattern[zone].r, (float)pattern[zone].g, (float)pattern[zone].b };
+            for (int channel = 0; channel < 3; ++channel) {
+                values[zone * 3 + channel] = from[channel];
+                delta[zone * 3 + channel] = (to[channel] - from[channel]) / (float)steps;
+            }
+        }
+
+        for (int step = 0; step < steps; ++step) {
+            if (stop.load()) return true;
+            for (int i = 0; i < 12; ++i) values[i] += delta[i];
+            std::array<LAColor,4> frame{};
+            for (int zone = 0; zone < 4; ++zone) {
+                frame[zone] = LAColor{
+                    swipeChannel(values[zone * 3]),
+                    swipeChannel(values[zone * 3 + 1]),
+                    swipeChannel(values[zone * 3 + 2])
+                };
+            }
+            if (!send(frame)) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+
+        if (stop.load()) return true;
+        if (!send(pattern)) return false;
+        current = pattern;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return true;
 }

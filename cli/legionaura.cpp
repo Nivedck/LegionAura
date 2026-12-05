@@ -4,6 +4,8 @@
 #include <string>
 #include <algorithm>
 #include <cctype>
+#include <atomic>
+#include <csignal>
 #include "legionaura.h"
 
 
@@ -40,6 +42,7 @@ static void usage(const char* prog){
       "  " << prog << " static <colors...> [--brightness 1|2]\n"
       "  " << prog << " breath <colors...> [--speed 1..4] [--brightness 1|2]\n"
       "  " << prog << " wave <ltr|rtl> [--speed 1..4] [--brightness 1|2]\n"
+      "  " << prog << " swipe <ltr|rtl> <colors...> [--speed 1..4] [--brightness 1|2]\n"
       "  " << prog << " hue [--speed 1..4] [--brightness 1|2]\n"
       "  " << prog << " off\n"
     "  " << prog << " apply                 (apply last saved settings)\n"
@@ -56,6 +59,25 @@ static bool openKeyboard(LegionAura& kb)
 {
     if (kb.autoDetect()) return true;
     return kb.open();
+}
+
+static std::atomic<bool> g_swipeStop{false};
+
+static void requestSwipeStop(int)
+{
+    g_swipeStop.store(true);
+}
+
+static int runSwipeForeground(LegionAura& kb, const LAParams& params)
+{
+    g_swipeStop.store(false);
+    std::signal(SIGINT, requestSwipeStop);
+    std::signal(SIGTERM, requestSwipeStop);
+    LegionAura::saveUserConfig(params);
+    std::cout << "Swipe running. Press Ctrl+C to stop.\n";
+    const bool ok = kb.runSwipe(params, g_swipeStop);
+    std::cout << (ok ? "OK\n" : "FAIL\n");
+    return ok ? 0 : 4;
 }
 
 // ------------------------------------------------------
@@ -179,6 +201,21 @@ int main(int argc, char** argv){
         else if (d == "rtl") wdir = LAWaveDir::RTL;
         else { std::cerr << "Invalid direction\n"; return 2; }
 
+    } else if (cmd == "swipe") {
+        eff = LAEffect::Swipe;
+        if (i >= argc) {
+            std::cerr << "swipe requires direction ltr|rtl and at least 1 color\n";
+            return 2;
+        }
+        std::string d = argv[i++];
+        if (d == "ltr") wdir = LAWaveDir::LTR;
+        else if (d == "rtl") wdir = LAWaveDir::RTL;
+        else { std::cerr << "Invalid direction\n"; return 2; }
+        parseDynamicColors(rawColors);
+        if (rawColors.empty()) { std::cerr << "swipe needs at least 1 color\n"; return 2; }
+        rawColors = normalize_colors(rawColors);
+        fillZones(rawColors);
+
     } else if (cmd == "hue") {
         eff = LAEffect::Hue;
 
@@ -207,6 +244,9 @@ int main(int argc, char** argv){
             std::cerr << "Device open failed.\n";
             return 3;
         }
+
+        if (cfg->effect == LAEffect::Swipe)
+            return runSwipeForeground(kb, *cfg);
 
         bool ok = kb.apply(*cfg);
         std::cout << (ok ? "OK\n" : "FAIL\n");
@@ -250,6 +290,9 @@ int main(int argc, char** argv){
         std::cerr << "Device open failed.\n";
         return 3;
     }
+
+    if (eff == LAEffect::Swipe)
+        return runSwipeForeground(kb, LAParams{eff, speed, brightness, zones, wdir});
 
     bool ok = kb.apply(p);
 

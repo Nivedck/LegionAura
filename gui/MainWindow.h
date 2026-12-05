@@ -5,7 +5,9 @@
 #include <QPushButton>
 #include <QColor>
 #include <array>
+#include <atomic>
 #include <optional>
+#include <thread>
 #include "legionaura.h"
 #include "ScreenSync.h"
 #include <QButtonGroup>
@@ -62,6 +64,8 @@ private:
     void setBtnSwatch(QPushButton* btn, const QString& hex);
     void setStatusOk(const QString& msg);
     void setStatusErr(const QString& msg);
+    void startSwipe(const LAParams& params);
+    void stopSwipe();
 
     // Build LAParams from current UI state (with auto-fill if checked)
     std::optional<LAParams> buildParamsFromUi() const;
@@ -78,6 +82,8 @@ private:
     
     AccentManager m_accentManager;
     bool m_desktopAccentMode = false;
+    std::thread m_swipeThread;
+    std::atomic<bool> m_swipeStop{true};
     AccentColorResult m_lastAccentResult;
     QString m_manualWallpaperPath;
 };
