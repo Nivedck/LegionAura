@@ -62,6 +62,7 @@ private:
     void setBtnSwatch(QPushButton* btn, const QString& hex);
     void setStatusOk(const QString& msg);
     void setStatusErr(const QString& msg);
+    void noteDeviceUnavailable();
 
     // Build LAParams from current UI state (with auto-fill if checked)
     std::optional<LAParams> buildParamsFromUi() const;

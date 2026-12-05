@@ -6,9 +6,11 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <pwd.h>
 #include <sstream>
 #include <regex>
 #include <string>
+#include <unistd.h>
 
 #include "legionaura.h"
 #include <iostream>
@@ -203,12 +205,34 @@ std::optional<std::string> resolveDevicesJsonPath()
     return std::nullopt;
 }
 
+std::optional<std::string> sudoInvokingHome()
+{
+    // Plain sudo sets HOME=/root, so a successful command would save the
+    // config where the user's later `legionaura apply` does not look.
+    if (geteuid() != 0) return std::nullopt;
+
+    const char* sudoUid = std::getenv("SUDO_UID");
+    if (!sudoUid || !*sudoUid) return std::nullopt;
+
+    char* end = nullptr;
+    long id = std::strtol(sudoUid, &end, 10);
+    if (!end || *end != '\0' || id <= 0) return std::nullopt;
+
+    passwd* pw = getpwuid(static_cast<uid_t>(id));
+    if (!pw || !pw->pw_dir || !*pw->pw_dir) return std::nullopt;
+    return std::string(pw->pw_dir);
+}
+
 std::string defaultUserConfigPathInternal()
 {
     namespace fs = std::filesystem;
 
     if (const char* env = std::getenv("LEGIONAURA_CONFIG")) {
         return fs::path(env).string();
+    }
+
+    if (auto home = sudoInvokingHome()) {
+        return (fs::path(*home) / ".config" / "legionaura" / "config.json").string();
     }
 
     if (const char* xdg = std::getenv("XDG_CONFIG_HOME")) {
@@ -349,8 +373,26 @@ std::optional<LAParams> LegionAura::loadUserConfig(std::string path)
     return p;
 }
 
+void reportKeyboardInaccessible(uint16_t vid, uint16_t pid)
+{
+    const auto flags = std::cerr.flags();
+    std::cerr
+        << "Device open failed.\n"
+        << "A supported keyboard was found at VID:PID "
+        << std::hex << std::showbase << vid << ":" << pid << std::dec
+        << ", but it cannot be opened.\n"
+        << "This is usually a permissions issue, or another program is holding the interface.\n\n"
+        << "Install the udev rules. The keyboard is internal, so reloading the rules is enough:\n"
+        << "  sudo cp udev/60-legionaura.rules /etc/udev/rules.d/\n"
+        << "  sudo udevadm control --reload-rules\n"
+        << "  sudo udevadm trigger\n";
+    std::cerr.flags(flags);
+}
+
 bool LegionAura::open() {
     if (ctx_) return true;
+
+    deviceBlocked_ = false;
 
     if (libusb_init(&ctx_) != 0) {
         std::cerr << "libusb initialization failed.\n";
@@ -362,26 +404,17 @@ bool LegionAura::open() {
 
         const bool present = devicePresentOnBus(ctx_, vid_, pid_);
         if (!present) {
+            const auto flags = std::cerr.flags();
             std::cerr <<
                 "Device open failed.\n"
                 "No supported device found at VID:PID "
                 << std::hex << std::showbase << vid_ << ":" << pid_ << std::dec << "\n\n"
                 "If your keyboard shows up in 'lsusb' with a different PID, use auto-detect\n"
                 "(the GUI does this automatically) or ensure devices.json includes your PID.\n";
+            std::cerr.flags(flags);
         } else {
-            // Permission/busy hint:
-            std::cerr <<
-                "Device open failed.\n"
-                "The device exists, but cannot be opened. This is usually a permissions issue\n"
-                "or another driver/program is holding the interface.\n\n"
-                "Solutions:\n"
-                "  1) Run the command with sudo:\n"
-                "       sudo legionaura <command>\n\n"
-                "  2) Or install the udev rules for non-root access:\n"
-                "       sudo cp udev/60-legionaura.rules /etc/udev/rules.d/\n"
-                "       sudo udevadm control --reload-rules\n"
-                "       sudo udevadm trigger\n\n"
-                "After installing the rules, unplug and reconnect the keyboard.\n";
+            deviceBlocked_ = true;
+            reportKeyboardInaccessible(vid_, pid_);
         }
 
         libusb_exit(ctx_);
@@ -395,11 +428,8 @@ bool LegionAura::open() {
 
     int claim = libusb_claim_interface(dev_, iface_);
     if (claim != 0) {
-        std::cerr <<
-            "Failed to claim USB interface. This usually means:\n"
-            "  • Another program is using the device\n"
-            "  • You need sudo\n"
-            "  • Or udev rules are not applied\n";
+        deviceBlocked_ = true;
+        reportKeyboardInaccessible(vid_, pid_);
 
         libusb_close(dev_);
         dev_ = nullptr;
@@ -460,6 +490,8 @@ LegionAura::loadSupportedDevices(const std::string& path)
 }
 
 bool LegionAura::autoDetect() {
+    deviceBlocked_ = false;
+
     bool createdCtx = false;
     if (!ctx_) {
         if (libusb_init(&ctx_) != 0) return false;
@@ -474,22 +506,39 @@ bool LegionAura::autoDetect() {
         devices = builtInSupportedDevices();
     }
 
+    std::optional<std::pair<uint16_t, uint16_t>> blocked;
+
     for (auto& vp : devices) {
         uint16_t vid = vp.first, pid = vp.second;
+        if (!devicePresentOnBus(ctx_, vid, pid)) continue;
+
         libusb_device_handle* h = libusb_open_device_with_vid_pid(ctx_, vid, pid);
-        if (!h) continue;
+        if (!h) {
+            if (!blocked) blocked = vp;
+            continue;
+        }
 
         // Try to prepare the interface
         if (libusb_kernel_driver_active(h, iface_) == 1)
             libusb_detach_kernel_driver(h, iface_);
 
         if (libusb_claim_interface(h, iface_) == 0) {
-            // success: adopt this handle
-            vid_ = vid; pid_ = pid; dev_ = h;
+            vid_ = vid;
+            pid_ = pid;
+            dev_ = h;
+            deviceBlocked_ = false;
             return true;
         }
 
         libusb_close(h);
+        if (!blocked) blocked = vp;
+    }
+
+    if (blocked) {
+        vid_ = blocked->first;
+        pid_ = blocked->second;
+        deviceBlocked_ = true;
+        reportKeyboardInaccessible(vid_, pid_);
     }
 
     if (createdCtx) { libusb_exit(ctx_); ctx_ = nullptr; }
