@@ -7,7 +7,7 @@ LegionAura lets you control your keyboard lighting through a CLI or GUI, with su
 ## Features
 
 - **Four-zone RGB:** Set individual colours for each keyboard zone.
-- **Lighting effects:** Static, Breath, Wave, Hue and Off.
+- **Lighting effects:** Static, Breath, Wave, Hue, Swipe and Off. Swipe shifts your zone colours across the keyboard and keeps running while the app is open.
 - **Screen Sync:** Match keyboard lighting to the colours on your screen.
 - **Wallpaper Accent:** Set keyboard lighting using your wallpaper's colours.
 - **CLI and GUI:** Control lighting from the terminal or a graphical interface.

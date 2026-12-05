@@ -135,6 +135,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_effectGroup->addButton(ui->btnEffectHue, 3);
     m_effectGroup->addButton(ui->btnEffectOff, 4);
     m_effectGroup->addButton(ui->btnEffectScreen, 5);
+    m_effectGroup->addButton(ui->btnEffectSwipe, 6);
     connect(&m_screenSync, &ScreenSync::colorsChanged, this, [this] {
         const auto colors = m_screenSync.colors();
         for (int i = 0; i < 4; ++i)
@@ -173,6 +174,7 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+    stopSwipe();
     m_screenSync.stop();
     delete ui;
 }
@@ -180,8 +182,28 @@ MainWindow::~MainWindow()
 // ------------------------------------------------------------------
 // Manual detect
 // ------------------------------------------------------------------
+void MainWindow::stopSwipe()
+{
+    m_swipeStop.store(true);
+    if (m_swipeThread.joinable()) m_swipeThread.join();
+}
+
+void MainWindow::startSwipe(const LAParams& params)
+{
+    stopSwipe();
+    m_swipeStop.store(false);
+    m_swipeThread = std::thread([this, params] {
+        if (!kb_.runSwipe(params, m_swipeStop)) {
+            QMetaObject::invokeMethod(this, [this] {
+                setStatusErr("Swipe stopped because the keyboard write failed.");
+            }, Qt::QueuedConnection);
+        }
+    });
+}
+
 void MainWindow::onDetectClicked()
 {
+    stopSwipe();
     m_screenSync.stop();
     if (kb_.autoDetect()) {
         deviceReady_ = true;
@@ -371,6 +393,7 @@ void MainWindow::onSliderChanged()
 // ------------------------------------------------------------------
 void MainWindow::onEffectChanged(int idx)
 {
+    stopSwipe();
     m_screenSync.stop();
     ui->comboSpeed->setEnabled(idx != 5);
     QString mode;
@@ -381,11 +404,12 @@ void MainWindow::onEffectChanged(int idx)
         case 3: mode = "hue"; break;
         case 4: mode = "off"; break;
         case 5: mode = "screen"; break;
+        case 6: mode = "swipe"; break;
         default: mode = "static"; break;
     }
 
-    bool needsColors = (mode == "static" || mode == "breath");
-    bool needsDir    = (mode == "wave");
+    bool needsColors = (mode == "static" || mode == "breath" || mode == "swipe");
+    bool needsDir    = (mode == "wave" || mode == "swipe");
 
     // Show the wallpaper color toggle for both Static and Breath modes
     ui->btnModeCustom->setVisible(needsColors);
@@ -425,9 +449,10 @@ void MainWindow::updatePreview()
         case 3: mode = "hue"; break;
         case 4: mode = "off"; break;
         case 5: mode = "screen"; break;
+        case 6: mode = "swipe"; break;
         default: mode = "static"; break;
     }
-    bool needsColors = (mode == "static" || mode == "breath");
+    bool needsColors = (mode == "static" || mode == "breath" || mode == "swipe");
     if (mode == "screen") return;
 
     if (!needsColors) {
@@ -509,6 +534,7 @@ std::optional<LAParams> MainWindow::buildParamsFromUi() const
         case 3: mode = "hue"; break;
         case 4: mode = "off"; break;
         case 5: mode = "screen"; break;
+        case 6: mode = "swipe"; break;
         default: mode = "static"; break;
     }
 
@@ -521,15 +547,16 @@ std::optional<LAParams> MainWindow::buildParamsFromUi() const
     else if (mode == "breath") p.effect = LAEffect::Breath;
     else if (mode == "wave")   p.effect = LAEffect::Wave;
     else if (mode == "hue")    p.effect = LAEffect::Hue;
+    else if (mode == "swipe")  p.effect = LAEffect::Swipe;
     else return std::nullopt;
 
-    if (p.effect == LAEffect::Wave) {
+    if (p.effect == LAEffect::Wave || p.effect == LAEffect::Swipe) {
         QString d = ui->comboDirection->currentText().toLower();
         if (d == "ltr") p.waveDir = LAWaveDir::LTR;
         else if (d == "rtl") p.waveDir = LAWaveDir::RTL;
     }
 
-    if (p.effect == LAEffect::Static || p.effect == LAEffect::Breath) {
+    if (p.effect == LAEffect::Static || p.effect == LAEffect::Breath || p.effect == LAEffect::Swipe) {
         if (m_desktopAccentMode) {
             if (!m_lastAccentResult.found || m_lastAccentResult.colorHex.isEmpty()) 
                 return std::nullopt;
@@ -591,6 +618,7 @@ void MainWindow::onApplyClicked()
         return;
     }
 
+    stopSwipe();
     if (idx == 5) {
         setStatusOk("Screen Sync: choose a screen if prompted. Keep the app open to sync.");
         m_screenSync.start(ui->comboBrightness->currentIndex() + 1);
@@ -600,6 +628,13 @@ void MainWindow::onApplyClicked()
     auto params = buildParamsFromUi();
     if (!params) {
         setStatusErr("Invalid color values or no accent detected.");
+        return;
+    }
+
+    if (params->effect == LAEffect::Swipe) {
+        startSwipe(*params);
+        LegionAura::saveUserConfig(*params);
+        setStatusOk("Swipe running. Keep this window open.");
         return;
     }
 
@@ -617,6 +652,7 @@ void MainWindow::onApplyClicked()
 // ------------------------------------------------------------------
 void MainWindow::onOffClicked()
 {
+    stopSwipe();
     m_screenSync.stop();
     if (!deviceReady_) {
         setStatusErr("Device not connected.");

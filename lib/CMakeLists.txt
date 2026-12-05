@@ -11,6 +11,7 @@ target_compile_definitions(legionaura_lib PUBLIC LEGIONAURA_DEVICES_JSON_PATH=\"
 
 
 find_package(PkgConfig REQUIRED)
+find_package(Threads REQUIRED)
 pkg_check_modules(LIBUSB REQUIRED libusb-1.0)
 
-target_link_libraries(legionaura_lib PUBLIC ${LIBUSB_LIBRARIES})
+target_link_libraries(legionaura_lib PUBLIC Threads::Threads ${LIBUSB_LIBRARIES})

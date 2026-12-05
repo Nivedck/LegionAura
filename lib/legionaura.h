@@ -1,5 +1,6 @@
 // LegionAura/lib/legionaura.h
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <array>
 #include <optional>
@@ -14,7 +15,8 @@ enum class LAEffect : uint8_t {
     Static = 0x01,
     Breath = 0x03,
     Wave   = 0x04,
-    Hue    = 0x06
+    Hue    = 0x06,
+    Swipe  = 0x10   // software effect; the keyboard only receives Static frames
 };
 
 enum class LAWaveDir : uint8_t {
@@ -27,6 +29,9 @@ struct LAParams {
     uint8_t brightness;
     std::array<LAColor,4> zones;
     LAWaveDir waveDir;
+    // Low brightness normally scales the colours. Swipe turns this off so a
+    // frame matches the hardware brightness byte used by legion-kb-rgb.
+    bool dimLowBrightness = true;
 };
 
 class LegionAura {
@@ -40,6 +45,10 @@ public:
 
     bool apply(const LAParams& p);
     bool off();
+    // Shift the zone colours sideways until stop is set. Matches the Swipe
+    // effect in 4JX L5P-Keyboard-RGB: rotate one zone, then fade across 150/speed
+    // steps with 10 ms between frames.
+    bool runSwipe(const LAParams& params, const std::atomic<bool>& stop);
 
     bool setBrightnessOnly(uint8_t level); // change only brightness, keep current mode/colors
     bool readState(LAParams& out);         // read current device state (effect/speed/brightness/colors)
