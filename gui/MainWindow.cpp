@@ -180,6 +180,21 @@ MainWindow::~MainWindow()
 // ------------------------------------------------------------------
 // Manual detect
 // ------------------------------------------------------------------
+void MainWindow::noteDeviceUnavailable()
+{
+    deviceReady_ = false;
+    setDeviceStatusText(ui, QString(), false);
+    if (!kb_.deviceBlocked()) {
+        setStatusErr("Failed to open device. Try installing udev rules.");
+        return;
+    }
+
+    ui->lblDeviceLeft->setText(resolveDeviceName(kb_.getPid()));
+    ui->statusbar->showMessage(
+        "Error: " + resolveDeviceName(kb_.getPid())
+        + " was found, but USB access was denied. Install udev/60-legionaura.rules, then run udevadm trigger.");
+}
+
 void MainWindow::onDetectClicked()
 {
     m_screenSync.stop();
@@ -190,14 +205,17 @@ void MainWindow::onDetectClicked()
         return;
     }
 
+    if (kb_.deviceBlocked()) {
+        noteDeviceUnavailable();
+        return;
+    }
+
     if (kb_.open()) {
         deviceReady_ = true;
         setDeviceStatusText(ui, resolveDeviceName(kb_.getPid()), true);
         setStatusOk("Device connected (default)");
     } else {
-        deviceReady_ = false;
-        setDeviceStatusText(ui, QString(), false);
-        setStatusErr("Failed to open device. Try installing udev rules.");
+        noteDeviceUnavailable();
     }
 }
 
@@ -211,7 +229,10 @@ void MainWindow::autoDetectOnStartup()
         deviceReady_ = true;
         setDeviceStatusText(ui, resolveDeviceName(kb_.getPid()), true);
         setStatusOk("Device auto-detected");
+        return;
     }
+    if (kb_.deviceBlocked())
+        noteDeviceUnavailable();
 }
 
 // ------------------------------------------------------------------

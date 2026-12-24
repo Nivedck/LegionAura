@@ -36,6 +36,9 @@ public:
 
     bool open();
     bool autoDetect();   // loads VID/PIDs from devices/devices.json and opens first match
+    // True when autoDetect() found a supported device but could not open it.
+    // Do not fall back to open(); that probes the default PID and reports it as missing.
+    bool deviceBlocked() const { return deviceBlocked_; }
     void close();
 
     bool apply(const LAParams& p);
@@ -69,4 +72,5 @@ private:
     libusb_context* ctx_ = nullptr;
     libusb_device_handle* dev_ = nullptr;
     int iface_ = 0;
+    bool deviceBlocked_ = false;
 };

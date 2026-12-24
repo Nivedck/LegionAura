@@ -50,11 +50,14 @@ static void usage(const char* prog){
       "  • Brightness: 1 = low, 2 = high\n";
 }
 
-// Prefer auto-detect (packaged installs + non-default PIDs),
-// but keep old behavior by falling back to default VID/PID open.
+// Prefer auto-detect (packaged installs + non-default PIDs).
+// Fall back to the default VID/PID only when nothing supported was on the bus.
+// If a supported device was present but could not be opened, autoDetect()
+// already reported that; probing the default PID would hide it.
 static bool openKeyboard(LegionAura& kb)
 {
     if (kb.autoDetect()) return true;
+    if (kb.deviceBlocked()) return false;
     return kb.open();
 }
 
